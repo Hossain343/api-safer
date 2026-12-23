@@ -53,7 +53,7 @@ export default {
     } catch (e) {
       console.error(e);
       if (bot) return telegramError(500, "Internal Server Error");
-      return json({ error: env.DB ? "خطای داخلی سرور" : "دیتابیس D1 با نام DB به ورکر وصل نشده است" }, 500);
+      return json({ error: env.DB ? "internal" : "noDatabase" }, 500);
     }
   },
 
@@ -144,14 +144,14 @@ async function panel(request, env, ctx, url) {
 
   if (method !== "GET" && method !== "HEAD") {
     const origin = request.headers.get("origin");
-    if (origin && URL.parse(origin)?.host !== url.host) return json({ error: "درخواست نامعتبر" }, 403);
+    if (origin && URL.parse(origin)?.host !== url.host) return json({ error: "badRequest" }, 403);
   }
   if (path === "/api/login" && method === "POST") return login(request, env, ctx);
 
   const session = await getSession(request, env);
   if (path === "/" && method === "GET") return html(session ? PANEL_HTML : LOGIN_HTML);
   if (!path.startsWith("/api/")) return new Response("Not found", { status: 404 });
-  if (!session) return json({ error: "ابتدا وارد شوید" }, 401);
+  if (!session) return json({ error: "unauthorized" }, 401);
 
   if (path === "/api/logout" && method === "POST") {
     await env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(session).run();
@@ -166,19 +166,19 @@ async function panel(request, env, ctx, url) {
   if (id && method === "PATCH") return updateKey(request, env, Number(id));
   if (id && method === "DELETE") {
     const r = await env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(Number(id)).run();
-    return r.meta.changes ? json({ ok: true }) : json({ error: "پیدا نشد" }, 404);
+    return r.meta.changes ? json({ ok: true }) : json({ error: "notFound" }, 404);
   }
-  return json({ error: "پیدا نشد" }, 404);
+  return json({ error: "notFound" }, 404);
 }
 
 async function login(request, env, ctx) {
   const [user, pass] = credentials(env);
   if (!user || !pass) {
-    return json({ error: "نام کاربری و رمز هنوز در کد ورکر تنظیم نشده است" }, 503);
+    return json({ error: "noCredentials" }, 503);
   }
   const now = Date.now();
   const ip = rateLimitKey(clientIp(request));
-  const blocked = () => json({ error: "تلاش زیاد بود. ۱۵ دقیقه دیگر دوباره امتحان کن" }, 429);
+  const blocked = () => json({ error: "tooManyTries" }, 429);
 
   const prev = await env.DB.prepare("SELECT count, reset_at FROM login_attempts WHERE ip = ?").bind(ip).first();
   if (prev && prev.reset_at > now && prev.count >= LOGIN_MAX_TRIES) return blocked();
@@ -195,7 +195,7 @@ async function login(request, env, ctx) {
   const body = await readJson(request);
   const userOk = await safeEqual(String(body.username ?? ""), user);
   const passOk = await safeEqual(String(body.password ?? ""), pass);
-  if (!userOk || !passOk) return json({ error: "نام کاربری یا رمز اشتباه است" }, 401);
+  if (!userOk || !passOk) return json({ error: "wrongLogin" }, 401);
 
   const token = randomString(43);
   await env.DB.batch([
@@ -226,14 +226,14 @@ async function state(env) {
 
 async function setMain(request, env) {
   const token = String((await readJson(request)).token ?? "").trim();
-  if (!/^\d{5,20}:[\w-]{30,64}$/.test(token)) return json({ error: "فرمت توکن درست نیست" }, 400);
+  if (!/^\d{5,20}:[\w-]{30,64}$/.test(token)) return json({ error: "tokenFormat" }, 400);
   let me;
   try {
     me = await (await fetch(`${telegramBase(env)}/bot${token}/getMe`)).json();
   } catch {
-    return json({ error: "ارتباط با تلگرام برقرار نشد، دوباره امتحان کن" }, 502);
+    return json({ error: "telegramDown" }, 502);
   }
-  if (!me.ok) return json({ error: "تلگرام این توکن را قبول نکرد" }, 400);
+  if (!me.ok) return json({ error: "tokenRejected" }, 400);
   const save = env.DB.prepare(
     "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
   );
@@ -246,9 +246,9 @@ async function setMain(request, env) {
 
 async function createKey(request, env) {
   const name = cleanName((await readJson(request)).name);
-  if (!name) return json({ error: "یک اسم وارد کن" }, 400);
+  if (!name) return json({ error: "nameRequired" }, 400);
   const main = await env.DB.prepare("SELECT value FROM settings WHERE name = 'main_token'").first("value");
-  if (!main) return json({ error: "اول API اصلی را ذخیره کن" }, 400);
+  if (!main) return json({ error: "mainRequired" }, 400);
   // شناسه‌ی عددی بات محرمانه نیست و بعضی کتابخانه‌ها (مثل aiogram) آن را از توکن می‌خوانند.
   const token = `${main.split(":")[0]}:AA${randomString(33)}`;
   await env.DB.prepare("INSERT INTO keys (token, name, created_at) VALUES (?, ?, ?)")
@@ -259,12 +259,12 @@ async function createKey(request, env) {
 async function updateKey(request, env, id) {
   const body = await readJson(request);
   const name = body.name === undefined ? null : cleanName(body.name);
-  if (name === "") return json({ error: "اسم نمی‌تواند خالی باشد" }, 400);
+  if (name === "") return json({ error: "nameRequired" }, 400);
   const active = typeof body.active === "boolean" ? Number(body.active) : null;
   const r = await env.DB.prepare(
     "UPDATE keys SET name = COALESCE(?, name), active = COALESCE(?, active) WHERE id = ?",
   ).bind(name, active, id).run();
-  return r.meta.changes ? json({ ok: true }) : json({ error: "پیدا نشد" }, 404);
+  return r.meta.changes ? json({ ok: true }) : json({ error: "notFound" }, 404);
 }
 
 async function listLogs(env, url) {
@@ -375,6 +375,104 @@ function html(page) {
 
 // ───────────────────────────── صفحه‌ها ─────────────────────────────
 
+// هر متن: [فارسی، انگلیسی]. خطاهای سرور هم با همین کلیدها برمی‌گردند.
+const TEXT = {
+  loginTitle: ["ورود به پنل", "Sign in"],
+  username: ["نام کاربری", "Username"],
+  password: ["رمز عبور", "Password"],
+  login: ["ورود", "Sign in"],
+  logout: ["خروج", "Sign out"],
+  mainApi: ["API اصلی", "Main API"],
+  mainToken: ["توکن اصلی بات", "Main bot token"],
+  save: ["ذخیره", "Save"],
+  connected: ["متصل به", "Connected to"],
+  noMain: ["هنوز توکنی ذخیره نشده است.", "No token saved yet."],
+  mainSaved: ["API اصلی ذخیره شد", "Main API saved"],
+  fakeApis: ["API های فیک", "Fake APIs"],
+  apiName: ["اسم API", "API name"],
+  apiNameHint: ["اسم، مثلاً سرور فروشگاه", "Name, e.g. Shop server"],
+  create: ["ساخت API", "Create API"],
+  created: ["API فیک ساخته شد", "Fake API created"],
+  baseBefore: ["در برنامه‌ات به‌جای", "In your app, replace"],
+  baseAfter: ["این آدرس را بگذار:", "with this address:"],
+  copyBase: ["کپی آدرس", "Copy address"],
+  name: ["اسم", "Name"],
+  fakeToken: ["توکن فیک", "Fake token"],
+  status: ["وضعیت", "Status"],
+  today: ["امروز", "Today"],
+  total: ["کل", "Total"],
+  lastRequest: ["آخرین درخواست", "Last request"],
+  noKeys: ["هنوز API فیکی نساخته‌ای.", "No fake APIs yet."],
+  active: ["فعال", "Active"],
+  paused: ["متوقف", "Paused"],
+  pause: ["توقف", "Pause"],
+  resume: ["فعال‌سازی", "Resume"],
+  rename: ["تغییر اسم", "Rename"],
+  newName: ["اسم جدید:", "New name:"],
+  remove: ["حذف", "Delete"],
+  confirmRemove: ["«{}» برای همیشه حذف شود؟", "Permanently delete “{}”?"],
+  copy: ["کپی", "Copy"],
+  copied: ["کپی شد", "Copied"],
+  copyManually: ["مرورگر اجازه‌ی کپی خودکار نداد؛ دستی کپی کن:", "The browser blocked copying. Copy it manually:"],
+  todayLog: ["لاگ امروز", "Today’s log"],
+  filter: ["فیلتر API", "Filter by API"],
+  allApis: ["همه‌ی API ها", "All APIs"],
+  refresh: ["تازه‌سازی", "Refresh"],
+  resetNote: ["لاگ‌ها هر روز ساعت {} به وقت شما پاک می‌شوند.", "Logs are cleared every day at {} your time."],
+  time: ["زمان", "Time"],
+  method: ["متد", "Method"],
+  result: ["نتیجه", "Result"],
+  noLogs: ["امروز درخواستی ثبت نشده است.", "No requests logged today."],
+  deleted: ["{} (حذف‌شده)", "{} (deleted)"],
+  forwarded: ["فوروارد شد", "Forwarded"],
+  rejected: ["رد شد (متوقف)", "Rejected (paused)"],
+  older: ["موارد قدیمی‌تر", "Older entries"],
+  offline: ["ارتباط با سرور برقرار نشد", "Could not reach the server"],
+  internal: ["خطای داخلی سرور", "Internal server error"],
+  noDatabase: ["دیتابیس D1 با نام DB به ورکر وصل نشده است", "No D1 database is bound to the worker as DB"],
+  badRequest: ["درخواست نامعتبر", "Invalid request"],
+  unauthorized: ["ابتدا وارد شوید", "Sign in first"],
+  notFound: ["پیدا نشد", "Not found"],
+  noCredentials: ["نام کاربری و رمز هنوز در کد ورکر تنظیم نشده است", "The worker has no username and password set"],
+  tooManyTries: ["تلاش زیاد بود. ۱۵ دقیقه دیگر دوباره امتحان کن", "Too many attempts. Try again in 15 minutes"],
+  wrongLogin: ["نام کاربری یا رمز اشتباه است", "Wrong username or password"],
+  tokenFormat: ["فرمت توکن درست نیست", "The token format is not valid"],
+  telegramDown: ["ارتباط با تلگرام برقرار نشد، دوباره امتحان کن", "Could not reach Telegram. Try again"],
+  tokenRejected: ["تلگرام این توکن را قبول نکرد", "Telegram rejected this token"],
+  nameRequired: ["یک اسم وارد کن", "Enter a name"],
+  mainRequired: ["اول API اصلی را ذخیره کن", "Save the main API first"],
+};
+
+const LANG_SWITCH = `<div class="lang" role="group" aria-label="Language / زبان">
+  <button type="button" data-lang="fa" lang="fa">فارسی</button><button type="button" data-lang="en" lang="en">English</button>
+</div>`;
+
+// در هر دو صفحه بعد از HTML اجرا می‌شود. متن المان‌ها از data-t و ویژگی‌ها از data-label / data-hint می‌آید.
+const I18N_JS = `
+const TEXT = ${JSON.stringify(TEXT)};
+let lang = "fa";
+try { if (localStorage.getItem("lang") === "en") lang = "en"; } catch {}
+function t(key, value) {
+  const text = TEXT[key]?.[lang === "en" ? 1 : 0] ?? key;
+  return value === undefined ? text : text.split("{}").join(value);
+}
+function translate() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "en" ? "ltr" : "rtl";
+  for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
+  for (const e of document.querySelectorAll("[data-label]")) e.setAttribute("aria-label", t(e.dataset.label));
+  for (const e of document.querySelectorAll("[data-hint]")) e.placeholder = t(e.dataset.hint);
+  for (const b of document.querySelectorAll("[data-lang]")) b.setAttribute("aria-pressed", b.dataset.lang === lang);
+}
+for (const b of document.querySelectorAll("[data-lang]")) b.addEventListener("click", () => {
+  lang = b.dataset.lang;
+  try { localStorage.setItem("lang", lang); } catch {}
+  translate();
+  document.dispatchEvent(new Event("langchange"));
+});
+translate();
+`;
+
 const HEAD = `<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
@@ -417,6 +515,12 @@ const HEAD = `<!doctype html>
   .actions { display: flex; gap: 6px; }
   #msg { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: 90vw; padding: 9px 18px;
     background: var(--text); color: var(--bg); border-radius: 6px; }
+  .lang { display: inline-flex; }
+  .lang button { padding: 3px 12px; font-size: 13px; border-radius: 0; }
+  .lang button:first-child { border-start-start-radius: 6px; border-end-start-radius: 6px; }
+  .lang button:last-child { border-start-end-radius: 6px; border-end-end-radius: 6px; border-inline-start: 0; }
+  .lang [aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .login .lang { display: flex; justify-content: center; margin-bottom: 16px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -424,18 +528,18 @@ const HEAD = `<!doctype html>
 
 const LOGIN_HTML = `${HEAD}
 <main class="login">
+  ${LANG_SWITCH}
   <section>
-    <h1>ورود به پنل</h1><br>
+    <h1 data-t="loginTitle"></h1><br>
     <form id="form">
-      <label>نام کاربری<input class="ltr" name="username" autocomplete="username" required autofocus></label>
-      <label>رمز عبور<input class="ltr" name="password" type="password" autocomplete="current-password" required></label>
+      <label><span data-t="username"></span><input class="ltr" name="username" autocomplete="username" required autofocus></label>
+      <label><span data-t="password"></span><input class="ltr" name="password" type="password" autocomplete="current-password" required></label>
       <p id="error" class="bad" role="alert" hidden></p>
-      <button class="primary">ورود</button>
+      <button class="primary" data-t="login"></button>
     </form>
   </section>
 </main>
-<script nonce="__NONCE__">
-const form = document.getElementById("form"), error = document.getElementById("error");
+<script nonce="__NONCE__">${I18N_JS}const form = document.getElementById("form"), error = document.getElementById("error");
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const button = form.querySelector("button");
@@ -448,10 +552,11 @@ form.addEventListener("submit", async (e) => {
       body: JSON.stringify(Object.fromEntries(new FormData(form))),
     });
     if (r.ok) return location.reload();
-    error.textContent = (await r.json()).error;
+    error.dataset.t = (await r.json()).error;
   } catch {
-    error.textContent = "ارتباط با سرور برقرار نشد";
+    error.dataset.t = "offline";
   }
+  translate();
   error.hidden = false;
   button.disabled = false;
 });
@@ -460,51 +565,55 @@ form.addEventListener("submit", async (e) => {
 
 const PANEL_HTML = `${HEAD}
 <main>
-  <header><h1>API Safer</h1><button id="logout">خروج</button></header>
+  <header><h1>API Safer</h1><div class="row">${LANG_SWITCH}<button id="logout" data-t="logout"></button></div></header>
 
   <section>
-    <div class="row"><h2>API اصلی</h2></div>
+    <div class="row"><h2 data-t="mainApi"></h2></div>
     <p id="main-info"></p>
     <form id="main-form" class="row">
-      <input class="ltr" name="token" type="password" autocomplete="off" required aria-label="توکن اصلی بات" placeholder="123456789:AA...">
-      <button class="primary">ذخیره</button>
+      <input class="ltr" name="token" type="password" autocomplete="off" required data-label="mainToken" placeholder="123456789:AA...">
+      <button class="primary" data-t="save"></button>
     </form>
   </section>
 
   <section>
-    <div class="row"><h2>API های فیک</h2></div>
+    <div class="row"><h2 data-t="fakeApis"></h2></div>
     <form id="key-form" class="row">
-      <input name="name" maxlength="60" autocomplete="off" required aria-label="اسم API" placeholder="اسم، مثلاً سرور فروشگاه">
-      <button class="primary">ساخت API</button>
+      <input name="name" maxlength="60" autocomplete="off" required data-label="apiName" data-hint="apiNameHint">
+      <button class="primary" data-t="create"></button>
     </form>
     <br>
-    <p class="muted">در برنامه‌ات به‌جای <code class="ltr">https://api.telegram.org</code> این آدرس را بگذار:
-      <code class="ltr" id="base"></code> <button id="copy-base">کپی آدرس</button></p>
+    <p class="muted"><span data-t="baseBefore"></span> <code class="ltr">https://api.telegram.org</code> <span data-t="baseAfter"></span>
+      <code class="ltr" id="base"></code> <button id="copy-base" data-t="copyBase"></button></p>
     <div class="scroll"><table>
-      <thead><tr><th>اسم</th><th>توکن فیک</th><th>وضعیت</th><th>امروز</th><th>کل</th><th>آخرین درخواست</th><th></th></tr></thead>
+      <thead><tr><th data-t="name"></th><th data-t="fakeToken"></th><th data-t="status"></th><th data-t="today"></th><th data-t="total"></th><th data-t="lastRequest"></th><th></th></tr></thead>
       <tbody id="keys"></tbody>
     </table></div>
   </section>
 
   <section>
-    <div class="row"><h2>لاگ امروز</h2>
-      <div class="row"><select id="filter" aria-label="فیلتر API"></select><button id="refresh">تازه‌سازی</button></div>
+    <div class="row"><h2 data-t="todayLog"></h2>
+      <div class="row"><select id="filter" data-label="filter"></select><button id="refresh" data-t="refresh"></button></div>
     </div>
-    <p class="muted">لاگ‌ها هر روز ساعت <span id="reset"></span> به وقت شما پاک می‌شوند.</p>
+    <p class="muted" id="reset"></p>
     <div class="scroll"><table>
-      <thead><tr><th>زمان</th><th>API</th><th>IP</th><th>متد</th><th>نتیجه</th></tr></thead>
+      <thead><tr><th data-t="time"></th><th>API</th><th>IP</th><th data-t="method"></th><th data-t="result"></th></tr></thead>
       <tbody id="logs"></tbody>
     </table></div>
-    <button id="more" hidden>موارد قدیمی‌تر</button>
+    <button id="more" data-t="older" hidden></button>
   </section>
 </main>
 <div id="msg" role="status" hidden></div>
-<script nonce="__NONCE__">
-const $ = (id) => document.getElementById(id);
-const num = (n) => n.toLocaleString("fa-IR");
-const time = (t) => new Date(t).toLocaleString("fa-IR", { dateStyle: "short", timeStyle: "medium" });
-const midnight = new Date(); midnight.setUTCHours(0, 0, 0, 0);
-$("reset").textContent = midnight.toLocaleTimeString("fa-IR", { timeStyle: "short" });
+<script nonce="__NONCE__">${I18N_JS}const $ = (id) => document.getElementById(id);
+const locale = () => (lang === "en" ? "en-US" : "fa-IR");
+const num = (n) => n.toLocaleString(locale());
+const time = (t) => new Date(t).toLocaleString(locale(), { dateStyle: "short", timeStyle: "medium" });
+function showResetTime() {
+  const midnight = new Date();
+  midnight.setUTCHours(0, 0, 0, 0);
+  $("reset").textContent = t("resetNote", midnight.toLocaleTimeString(locale(), { timeStyle: "short" }));
+}
+showResetTime();
 $("base").textContent = location.origin;
 
 let msgTimer;
@@ -525,10 +634,10 @@ async function api(method, path, body) {
     });
     data = await r.json();
   } catch {
-    throw new Error("ارتباط با سرور برقرار نشد");
+    throw new Error(t("offline"));
   }
   if (r.status === 401) location.reload();
-  if (!r.ok) throw new Error(data.error);
+  if (!r.ok) throw new Error(t(data.error));
   return data;
 }
 
@@ -563,44 +672,44 @@ function on(node, event, fn) {
 async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    say("کپی شد");
+    say(t("copied"));
   } catch {
-    prompt("مرورگر اجازه‌ی کپی خودکار نداد؛ دستی کپی کن:", text);
+    prompt(t("copyManually"), text);
   }
 }
 
 async function loadState() {
   const { main, keys } = await api("GET", "state");
   $("main-info").textContent = "";
-  if (main) $("main-info").append("متصل به ", el("span", "@" + main.username, "ltr good"), " — ", el("code", main.masked, "ltr"));
-  else $("main-info").append(el("span", "هنوز توکنی ذخیره نشده است.", "muted"));
+  if (main) $("main-info").append(t("connected") + " ", el("span", "@" + main.username, "ltr good"), " — ", el("code", main.masked, "ltr"));
+  else $("main-info").append(el("span", t("noMain"), "muted"));
 
   const body = $("keys");
   body.textContent = "";
-  if (!keys.length) emptyRow(body, 7, "هنوز API فیکی نساخته‌ای.");
+  if (!keys.length) emptyRow(body, 7, t("noKeys"));
   for (const k of keys) {
     const tr = body.appendChild(el("tr"));
     cell(tr, k.name);
-    cell(tr, el("code", k.token.slice(0, 16) + "…", "ltr"), " ", on(el("button", "کپی"), "click", () => copy(k.token)));
-    cell(tr, el("span", k.active ? "فعال" : "متوقف", k.active ? "good" : "bad"));
+    cell(tr, el("code", k.token.slice(0, 16) + "…", "ltr"), " ", on(el("button", t("copy")), "click", () => copy(k.token)));
+    cell(tr, el("span", t(k.active ? "active" : "paused"), k.active ? "good" : "bad"));
     cell(tr, num(k.today));
     cell(tr, num(k.total));
     if (k.last_at) cell(tr, el("div", time(k.last_at)), el("code", k.last_ip, "ltr muted"));
     else cell(tr, "—");
     const actions = el("div", undefined, "actions");
     actions.append(
-      on(el("button", k.active ? "توقف" : "فعال‌سازی"), "click", async () => {
+      on(el("button", t(k.active ? "pause" : "resume")), "click", async () => {
         await api("PATCH", "keys/" + k.id, { active: !k.active });
         await loadState();
       }),
-      on(el("button", "تغییر اسم"), "click", async () => {
-        const name = prompt("اسم جدید:", k.name);
+      on(el("button", t("rename")), "click", async () => {
+        const name = prompt(t("newName"), k.name);
         if (name === null) return;
         await api("PATCH", "keys/" + k.id, { name });
         await refresh();
       }),
-      on(el("button", "حذف", "bad"), "click", async () => {
-        if (!confirm("«" + k.name + "» برای همیشه حذف شود؟")) return;
+      on(el("button", t("remove"), "bad"), "click", async () => {
+        if (!confirm(t("confirmRemove", k.name))) return;
         await api("DELETE", "keys/" + k.id);
         await refresh();
       }),
@@ -609,7 +718,7 @@ async function loadState() {
   }
 
   const selected = $("filter").value;
-  $("filter").replaceChildren(new Option("همه‌ی API ها", ""), ...keys.map((k) => new Option(k.name, k.id)));
+  $("filter").replaceChildren(new Option(t("allApis"), ""), ...keys.map((k) => new Option(k.name, k.id)));
   if (keys.some((k) => String(k.id) === selected)) $("filter").value = selected;
 }
 
@@ -619,14 +728,14 @@ async function loadLogs(append) {
   const { logs, more } = await api("GET", "logs?" + query);
   const body = $("logs");
   if (!append) body.textContent = "";
-  if (!append && !logs.length) emptyRow(body, 5, "امروز درخواستی ثبت نشده است.");
+  if (!append && !logs.length) emptyRow(body, 5, t("noLogs"));
   for (const l of logs) {
     const tr = body.appendChild(el("tr"));
     cell(tr, time(l.at));
-    cell(tr, l.name + (l.deleted ? " (حذف‌شده)" : ""));
+    cell(tr, l.deleted ? t("deleted", l.name) : l.name);
     cell(tr, el("code", l.ip, "ltr"));
     cell(tr, el("code", l.method, "ltr"));
-    cell(tr, el("span", l.forwarded ? "فوروارد شد" : "رد شد (متوقف)", l.forwarded ? "good" : "bad"));
+    cell(tr, el("span", t(l.forwarded ? "forwarded" : "rejected"), l.forwarded ? "good" : "bad"));
     oldest = l.id;
   }
   $("more").hidden = !more;
@@ -636,13 +745,13 @@ async function refresh() { await loadState(); await loadLogs(); }
 on($("main-form"), "submit", async (e) => {
   await api("PUT", "main", { token: e.target.token.value });
   e.target.reset();
-  say("API اصلی ذخیره شد");
+  say(t("mainSaved"));
   await loadState();
 });
 on($("key-form"), "submit", async (e) => {
   await api("POST", "keys", { name: e.target.elements.name.value });
   e.target.reset();
-  say("API فیک ساخته شد");
+  say(t("created"));
   await loadState();
 });
 on($("logout"), "click", async () => { await api("POST", "logout"); location.reload(); });
@@ -650,6 +759,8 @@ on($("copy-base"), "click", () => copy(location.origin));
 on($("refresh"), "click", refresh);
 on($("filter"), "change", () => loadLogs());
 on($("more"), "click", () => loadLogs(true));
-refresh().catch((err) => say(err.message));
+const load = () => refresh().catch((err) => say(err.message));
+document.addEventListener("langchange", () => { showResetTime(); load(); });
+load();
 </script>
 </body></html>`;
