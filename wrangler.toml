@@ -1,0 +1,12 @@
+name = "api-safer"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+
+# پاک شدن روزانه‌ی لاگ‌ها، ساعت 00:00 UTC
+[triggers]
+crons = ["0 0 * * *"]
+
+# database_id لازم نیست؛ wrangler موقع اولین deploy دیتابیس را خودش می‌سازد.
+[[d1_databases]]
+binding = "DB"
+database_name = "api-safer"
