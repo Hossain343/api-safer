@@ -82,13 +82,28 @@ test("رمز پیش‌فرض کار می‌کند و Secret جایش را می�
 test("پنل و API بدون ورود در دسترس نیستند", async () => {
   const page = await call("/");
   const body = await page.text();
-  assert.match(body, /ورود به پنل/);
+  assert.match(body, /name="password"/);
   assert.doesNotMatch(body, /key-form/);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
   for (const [m, p] of [["GET", "state"], ["GET", "logs"], ["PUT", "main"], ["POST", "keys"], ["PATCH", "keys/1"], ["DELETE", "keys/1"]])
     assert.equal((await call("/api/" + p, { method: m })).status, 401, p);
   const http = await mf.dispatchFetch("http://panel.test/", { redirect: "manual" });
   assert.equal(http.status, 308);
+});
+
+test("همه‌ی متن‌ها و کد خطاها هر دو زبان را دارند", async () => {
+  const TEXT = JSON.parse((await (await call("/")).text()).match(/const TEXT = (.*);/)[1]);
+  for (const [key, pair] of Object.entries(TEXT)) {
+    assert.equal(pair.length, 2, key);
+    assert.ok(pair.every(Boolean), key);
+    assert.doesNotMatch(pair[1], /[\u0600-\u06ff]/, key);
+    assert.equal(pair[0].includes("{}"), pair[1].includes("{}"), key);
+  }
+  const used = [
+    ...script.matchAll(/\bt\("(\w+)"|data-(?:t|label|hint)="(\w+)"|error: "(\w+)"/g),
+  ].map((m) => m[1] || m[2] || m[3]);
+  assert.ok(used.length > 50);
+  for (const key of used) assert.ok(TEXT[key], "ترجمه ندارد: " + key);
 });
 
 test("ورود، کوکی امن و محدودیت تلاش", async () => {
