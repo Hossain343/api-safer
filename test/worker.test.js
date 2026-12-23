@@ -9,9 +9,9 @@ const script = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8"
 const seen = [];
 let mf, db, telegram, telegramUrl, cookie;
 
-const make = (bindings) =>
+const make = (bindings, source = script) =>
   new Miniflare(convertV4MiniflareOptions({
-    modules: true, script, compatibilityDate: "2025-09-01", d1Databases: ["DB"],
+    modules: true, script: source, compatibilityDate: "2025-09-01", d1Databases: ["DB"],
     bindings: { TELEGRAM_API: telegramUrl, ...bindings },
   }));
 const call = (path, init = {}) =>
@@ -59,7 +59,7 @@ before(async () => {
 after(async () => { await mf?.dispose(); telegram.close(); telegram.closeAllConnections(); });
 
 test("با رمز خالی، ورود کاملاً بسته است", async () => {
-  const empty = make({});
+  const empty = make({}, script.replace(/^(const ADMIN_(?:USER|PASS) = ).*$/gm, '$1"";'));
   try {
     const r = await empty.dispatchFetch("https://panel.test/api/login", {
       method: "POST", body: JSON.stringify({ username: "", password: "" }),
@@ -67,6 +67,16 @@ test("با رمز خالی، ورود کاملاً بسته است", async () =>
     assert.equal(r.status, 503);
     assert.equal(r.headers.get("set-cookie"), null);
   } finally { await empty.dispose(); }
+});
+
+test("رمز پیش‌فرض کار می‌کند و Secret جایش را می‌گیرد", async () => {
+  const defaults = JSON.stringify({ username: "admin", password: "admin12345" });
+  const fresh = make({});
+  try {
+    const r = await fresh.dispatchFetch("https://panel.test/api/login", { method: "POST", body: defaults });
+    assert.equal(r.status, 200);
+  } finally { await fresh.dispose(); }
+  assert.equal((await login("admin", "admin12345", "10.0.0.9")).status, 401);
 });
 
 test("پنل و API بدون ورود در دسترس نیستند", async () => {
